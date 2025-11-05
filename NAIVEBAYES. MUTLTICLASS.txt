@@ -1,0 +1,101 @@
+import pandas as pd
+import spacy
+import numpy as np
+from sklearn.model_selection import StratifiedKFold
+from sklearn.feature_extraction.text import CountVectorizer
+from sklearn.naive_bayes import MultinomialNB
+from sklearn.metrics import classification_report
+
+# Caricare il modello olandese di SpaCy
+nlp = spacy.load("nl_core_news_sm")
+
+# Percorsi ai file aggiornati
+symptom_path = "Z:/JHN_2023_07_UTI_linkage/H_NLP/Mannen 1/Dataset UWI M 17-9 compleet BACKUP.sav"
+text_path = "Z:/JHN_2023_07_UTI_linkage/H_NLP/Mannen 1/platteel_uti_soep_tekst_20210722.sav"
+
+# Caricare i dataset
+df_symptoms = pd.read_spss(dataset_path)
+df_text = pd.read_spss(text_data_path)
+
+# Selezionare le colonne di sintomi rilevanti
+symptom_columns = {
+    "Flankpijin": 10,
+    "Koorts_huisarts": 8,
+    "Koorts_anamnestisch": 5,
+    "Algehele_malaise_anamest": 6,
+    "Perineumpijn": 11,
+    "Tenkenen_delier": 12
+}
+
+df_symptoms = df_symptoms.iloc[:, [0] + list(symptom_columns.values())]
+df_symptoms.columns = ["idnr"] + list(symptom_columns.keys())
+
+# Selezionare la colonna di testo
+df_text = df_text[["idnr", "Tekst"]]
+
+# Unire i dataset sulle colonne idnr
+df = pd.merge(df_symptoms, df_text, on="idnr", how="inner")
+
+# Funzione per tokenizzare il testo
+def tokenize_text(text):
+    if pd.isna(text):
+        return ""
+    doc = nlp(text)
+    return ' '.join([token.text for token in doc])  # Unire i token in una stringa
+
+# Applicare la tokenizzazione
+df['tokens'] = df['Tekst'].apply(tokenize_text)
+
+# Iterare sui sintomi e applicare Naive Bayes per ciascuno
+for symptom in symptom_columns.keys():
+    print(f"\nProcessing symptom: {symptom}")
+    
+    # Estrarre caratteristiche (X) e etichette (y)
+    X = df['tokens']
+    y = df[symptom]
+    
+    # Sostituire i valori mancanti con 99
+    y = y.fillna(99)
+    
+    # Inizializzare il vettorizzatore
+    vectorizer = CountVectorizer()
+    
+    # Inizializzare Stratified K-Fold (5 folds)
+    skf = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+    
+    # Liste per memorizzare le metriche
+    precision_scores, recall_scores, f1_scores = [], [], []
+    
+    # Creare un generatore di fold coerente
+    folds = list(skf.split(X, y))
+    
+    for fold, (train_index, test_index) in enumerate(folds):
+        print(f"Processing fold {fold + 1}")
+        
+        X_train, X_test = X.iloc[train_index], X.iloc[test_index]
+        y_train, y_test = y.iloc[train_index], y.iloc[test_index]
+        
+        # Convertire il testo in rappresentazione bag-of-words
+        X_train_vec = vectorizer.fit_transform(X_train)
+        X_test_vec = vectorizer.transform(X_test)
+        
+        # Addestrare il classificatore Naive Bayes
+        classifier = MultinomialNB()
+        classifier.fit(X_train_vec, y_train)
+        
+        # Predire sul test set
+        y_pred = classifier.predict(X_test_vec)
+        
+        # Ottenere metriche di performance
+        report = classification_report(y_test, y_pred, output_dict=True)
+        
+        # Memorizzare le metriche macro-average
+        precision_scores.append(report['macro avg']['precision'])
+        recall_scores.append(report['macro avg']['recall'])
+        f1_scores.append(report['macro avg']['f1-score'])
+    
+    # Stampare i risultati medi su tutti i fold
+    print(f"\nAverage Precision for {symptom}: {np.mean(precision_scores):.4f}")
+    print(f"Average Recall for {symptom}: {np.mean(recall_scores):.4f}")
+    print(f"Average F1-score for {symptom}: {np.mean(f1_scores):.4f}")
+

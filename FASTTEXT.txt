@@ -1,0 +1,91 @@
+import pandas as pd
+import numpy as np
+from sklearn.model_selection import StratifiedKFold
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import classification_report, confusion_matrix
+import matplotlib.pyplot as plt
+import seaborn as sns
+from gensim.models import FastText
+from gensim.utils import simple_preprocess
+
+# Caricamento file SPSS
+symptom_path = "Z:/JHN_2023_07_UTI_linkage/H_NLP/Mannen 1/Dataset UWI M 17-9 compleet BACKUP.sav"
+text_path = "Z:/JHN_2023_07_UTI_linkage/H_NLP/Mannen 1/platteel_uti_soep_tekst_20210722.sav"
+
+df_symptoms = pd.read_spss(symptom_path)
+df_text = pd.read_spss(text_path)
+
+# Selezione sintomi
+symptom_columns = {
+    "Flankpijin": 10,
+    "Koorts_huisarts": 8,
+    "Koorts_anamnestisch": 5,
+    "Algehele_malaise_anamest": 6,
+    "Perineumpijn": 11,
+    "Tenkenen_delier": 12
+}
+
+df_symptoms = df_symptoms.iloc[:, [0] + list(symptom_columns.values())]
+df_symptoms.columns = ["idnr"] + list(symptom_columns.keys())
+
+df_text = df_text[["idnr", "Tekst"]]
+df = pd.merge(df_symptoms, df_text, on="idnr", how="inner")
+
+# Preprocessa il testo
+df['tokens'] = df['Tekst'].apply(lambda x: simple_preprocess(str(x)))
+
+# Addestra FastText unsupervised
+model_ft = FastText(sentences=df['tokens'], vector_size=100, window=5, min_count=1, workers=4, sg=1, epochs=10)
+
+# Funzione per ottenere vettore documento
+def document_vector(tokens):
+    vectors = [model_ft.wv[token] for token in tokens if token in model_ft.wv]
+    return np.mean(vectors, axis=0) if vectors else np.zeros(model_ft.vector_size)
+
+# Calcola vettori
+df['vector'] = df['tokens'].apply(document_vector)
+
+# Ciclo sintomi
+for symptom in symptom_columns.keys():
+    print(f"\n=== Processing symptom: {symptom} ===")
+
+    y = df[symptom].fillna(99)
+    X = np.vstack(df['vector'].values)
+
+    skf = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+    precision_scores, recall_scores, f1_scores = [], [], []
+
+    all_y_true = []
+    all_y_pred = []
+
+    for fold, (train_idx, test_idx) in enumerate(skf.split(X, y)):
+        print(f"Fold {fold + 1}")
+
+        X_train, X_test = X[train_idx], X[test_idx]
+        y_train, y_test = y.iloc[train_idx], y.iloc[test_idx]
+
+        clf = LogisticRegression(max_iter=1000)
+        clf.fit(X_train, y_train)
+        y_pred = clf.predict(X_test)
+
+        # Estensione corretta con .tolist()
+        all_y_true.extend(y_test.tolist())
+        all_y_pred.extend(y_pred.tolist())
+
+        report = classification_report(y_test, y_pred, output_dict=True, zero_division=0)
+        precision_scores.append(report['macro avg']['precision'])
+        recall_scores.append(report['macro avg']['recall'])
+        f1_scores.append(report['macro avg']['f1-score'])
+
+    print(f"\nAverage Precision: {np.mean(precision_scores):.4f}")
+    print(f"Average Recall:    {np.mean(recall_scores):.4f}")
+    print(f"Average F1-score:  {np.mean(f1_scores):.4f}")
+
+    # Confusion Matrix
+    labels = sorted(set(all_y_true) | set(all_y_pred))
+    print(f"Confusion Matrix Labels: {labels}")
+    cm = confusion_matrix(all_y_true, all_y_pred, labels=labels)
+    disp = ConfusionMatrixDisplay ( confusion_matrix=cm, display_labels=labels)
+    disp.plot (cmap= ‘Blues’)
+    plt.title(f"Confusion Matrix: {symptom}")
+    plt.show()
